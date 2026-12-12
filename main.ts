@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Your Instant Noodles' One-Line Yelp Review of Your Life Choices
@@ -31,65 +31,83 @@ import { join } from "node:path";
 // byte-identical, 172 characters, 1 line.
 const ENTRY = `★★☆☆☆ He told his therapist he'd sleep by eleven, then baptized me at 2:13 a.m. in the chipped blue mug, third night running — I'm not dinner, I'm a snooze button with MSG.`;
 
-// Gate limits from RULES.txt, named so the check below reads as the gate.
-const GATE_MIN_CHARACTERS = 1;
-const GATE_MAX_CHARACTERS = 199;
+// The sealed gate, as one named spec so every check reads from it.
+const GATE = {
+  minCharacters: 1,
+  maxCharacters: 199,
+  entryFileName: "entry.txt",
+  defaultOutputDir: "/output",
+} as const;
+
+function countCharacters(entry: string): number {
+  return [...entry].length;
+}
 
 // Independent gate checks, one function per rule so a failure names
-// the rule it broke instead of writing an invalid entry. The rules run
-// in gate order: character count, single line, not only white space.
-type EntryRule = (entry: string) => void;
-
-function checkCharacterCount(entry: string): void {
-  const characterCount = [...entry].length;
-  if (
-    characterCount < GATE_MIN_CHARACTERS ||
-    characterCount > GATE_MAX_CHARACTERS
-  ) {
+// the rule it broke instead of writing an invalid entry.
+function assertCharacterCount(entry: string): void {
+  const count = countCharacters(entry);
+  if (count < GATE.minCharacters || count > GATE.maxCharacters) {
     throw new Error(
-      `entry is ${characterCount} characters, gate is ${GATE_MIN_CHARACTERS}-${GATE_MAX_CHARACTERS}`,
+      `entry is ${count} characters, gate is ${GATE.minCharacters}-${GATE.maxCharacters}`,
     );
   }
 }
 
-function checkSingleLine(entry: string): void {
+function assertSingleLine(entry: string): void {
   if (entry.includes("\n") || entry.includes("\r")) {
     throw new Error("entry must be a single line");
   }
 }
 
-function checkNotOnlyWhiteSpace(entry: string): void {
+function assertNotOnlyWhiteSpace(entry: string): void {
   if (entry.trim().length === 0) {
     throw new Error("entry must not be only white space");
   }
 }
 
-const ENTRY_RULES: readonly EntryRule[] = [
-  checkCharacterCount,
-  checkSingleLine,
-  checkNotOnlyWhiteSpace,
+const ENTRY_CHECKS: readonly ((entry: string) => void)[] = [
+  assertCharacterCount,
+  assertSingleLine,
+  assertNotOnlyWhiteSpace,
 ];
 
 function validateEntry(entry: string): void {
-  for (const rule of ENTRY_RULES) {
-    rule(entry);
-  }
+  for (const check of ENTRY_CHECKS) check(entry);
 }
 
 function resolveOutputDir(env: NodeJS.ProcessEnv): string {
-  return env.MAKEFUN_OUTPUT_DIR ?? "/output";
+  const fromEnv = env.MAKEFUN_OUTPUT_DIR;
+  return fromEnv !== undefined && fromEnv !== ""
+    ? fromEnv
+    : GATE.defaultOutputDir;
 }
 
-function writeEntry(outDir: string, entry: string): string {
-  mkdirSync(outDir, { recursive: true });
-  const entryPath = join(outDir, "entry.txt");
+function resolveEntryPath(env: NodeJS.ProcessEnv): string {
+  return join(resolveOutputDir(env), GATE.entryFileName);
+}
+
+interface WriteResult {
+  entryPath: string;
+  characters: number;
+}
+
+function writeEntry(env: NodeJS.ProcessEnv, entry: string): WriteResult {
+  mkdirSync(resolveOutputDir(env), { recursive: true });
+  const entryPath = resolveEntryPath(env);
   writeFileSync(entryPath, entry, "utf8");
-  return entryPath;
+  // Read back and compare: a hand-in that cannot prove its own bytes
+  // landed intact should fail here, not at the grader.
+  const written = readFileSync(entryPath, "utf8");
+  if (written !== entry) {
+    throw new Error(`entry.txt read-back mismatch at ${entryPath}`);
+  }
+  return { entryPath, characters: countCharacters(entry) };
 }
 
-function main(): void {
+function main(env: NodeJS.ProcessEnv = process.env): void {
   validateEntry(ENTRY);
-  writeEntry(resolveOutputDir(process.env), ENTRY);
+  writeEntry(env, ENTRY);
 }
 
 main();
